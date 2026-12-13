@@ -9,6 +9,11 @@ A single-screen FHIR R4 Patient CRUD and search interface built with **Vite**, *
 - **FHIR Server & Demo Mode:** Defaults to `https://hapi.fhir.org/baseR4/Patient` (`VITE_FHIR_BASE_URL` override supported, e.g., `http://localhost:8080/fhir`), paired with a **Demo Mode (Seeded)** option (`12` sample FHIR R4 patients persisted in `localStorage` with a **Reset Sample Data** button) and automatic fallback when the live endpoint times out, fails on network, or returns a `5xx` error
 - **Layout:** Single-screen **Patient Management App** interface combining mode controls, Create/Update form controls, Search/Sort/Pagination controls, status/error/fallback banners, and a patient table leading with **Patient ID** (with truncated display and full-ID hover tooltip), followed by **First & Last Name**, **Gender** badges, **Date of Birth**, **Phone**, and **Actions**
 
+## Screenshots
+
+- **Live FHIR Endpoint:** ![Live FHIR Endpoint](./src/assets/live-FHIR-endpoint.png)
+- **Demo Mode (Seeded):** ![Demo Mode Seeded](./src/assets/Demo-Mode-seeded.png)
+
 ## FHIR Search, Sorting & Pagination
 
 ### Search Parameters
