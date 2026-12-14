@@ -2,6 +2,10 @@
 
 A single-screen FHIR R4 Patient CRUD and search interface built with **Vite**, **Svelte (TypeScript)**, **Axios**, and **Tailwind CSS**, configured for the public **HAPI FHIR R4** sandbox (`https://hapi.fhir.org/baseR4`) by default, a custom FHIR server via `VITE_FHIR_BASE_URL`, or a built-in **Demo Mode** for reliable browser walkthroughs.
 
+A Svelte, TypeScript, and Vite web application for searching, sorting, paginating, creating, and updating HL7 FHIR R4 `Patient` resources, with automatic fallback to a seeded Demo Mode.
+
+**Live Demo:** [https://fhir-patient-management.bolt.host/](https://fhir-patient-management.bolt.host/)
+
 ## Tech Stack & Architecture
 
 - **Frontend:** Svelte (TypeScript) compiled with Vite and styled with Tailwind CSS + Svelte-inspired warm stone/orange styling
