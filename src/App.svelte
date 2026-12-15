@@ -909,7 +909,7 @@
                     : ''}"
                 >
                   <td
-                    class="max-w-[140px] truncate px-4 py-3.5 font-mono text-xs text-slate-500"
+                    class="max-w-35[140px] truncate px-4 py-3.5 font-mono text-xs text-slate-500"
                     title={patient.id}
                   >
                     {patient.id}
