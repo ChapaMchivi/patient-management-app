@@ -2,7 +2,7 @@
 
 A single-screen FHIR R4 Patient CRUD and search interface built with **Vite**, **Svelte (TypeScript)**, **Axios**, and **Tailwind CSS**, configured for the public **HAPI FHIR R4** sandbox (`https://hapi.fhir.org/baseR4`) by default, a custom FHIR server via `VITE_FHIR_BASE_URL`, or a built-in **Demo Mode** for reliable browser walkthroughs.
 
-A Svelte, TypeScript, and Vite web application for searching, sorting, paginating, creating, and updating HL7 FHIR R4 `Patient` resources, with automatic fallback to a seeded Demo Mode.
+A Svelte, TypeScript, and Vite web application for searching, sorting, paginating, creating, updating, and deleting HL7 FHIR R4 `Patient` resources, with automatic fallback to a seeded Demo Mode.
 
 **Live Demo:** [https://fhir-patient-management.bolt.host/](https://fhir-patient-management.bolt.host/)
 
@@ -11,7 +11,7 @@ A Svelte, TypeScript, and Vite web application for searching, sorting, paginatin
 - **Frontend:** Svelte (TypeScript) compiled with Vite and styled with Tailwind CSS + Svelte-inspired warm stone/orange styling
 - **HTTP Client:** Axios (`Content-Type: application/fhir+json` for `POST`/`PUT`, `Cache-Control: no-cache` on `GET` bundle fetches, `12000ms` request timeout)
 - **FHIR Server & Demo Mode:** Defaults to `https://hapi.fhir.org/baseR4/Patient` (`VITE_FHIR_BASE_URL` override supported, e.g., `http://localhost:8080/fhir`), paired with a **Demo Mode (Seeded)** option (`12` sample FHIR R4 patients persisted in `localStorage` with a **Reset Sample Data** button) and automatic fallback when the live endpoint times out, fails on network, or returns a `5xx` error
-- **Layout:** Single-screen **Patient Management App** interface combining mode controls, Create/Update form controls, Search/Sort/Pagination controls, status/error/fallback banners, and a patient table leading with **Patient ID** (with truncated display and full-ID hover tooltip), followed by **First & Last Name**, **Gender** badges, **Date of Birth**, **Phone**, and **Actions**
+- **Layout:** Single-screen **Patient Management App** interface combining mode controls, Create/Update form controls, Search/Sort/Pagination controls, status/error/fallback banners, and a patient table leading with **Patient ID** (with truncated display and full-ID hover tooltip), followed by **First & Last Name**, **Gender** badges, **Date of Birth**, **Phone**, and **Actions** (`Edit` and `Delete` with inline confirmation)
 
 ## Screenshots
 
@@ -69,10 +69,11 @@ Records returned by the FHIR server (and Demo Mode dataset) are filtered before 
   - **Optional** when editing an existing server patient that did not have a phone number on load (`hadPhoneOnLoad = false`), allowing updates to other fields without fabricating a phone number.
   - Whenever a phone number is provided, it must contain **7 to 15 digits** (`\D` stripped).
 
-### Create (`POST`), Update (`PUT`) & Error Handling
+### Create (`POST`), Update (`PUT`), Delete (`DELETE`) & Error Handling
 
 - **Create (`POST /Patient` or Demo Store):** Sends a FHIR `Patient` JSON resource containing `resourceType: "Patient"`, `name`, `gender`, `birthDate`, and optional `telecom` (`system: "phone"`), or prepends a newly assigned ID in Demo Mode.
 - **Update (`PUT /Patient/{id}` or Demo Store):** Loads the patient into the form (with smooth scroll, active row highlight, and `Escape` key cancel support), preserves existing `id`, additional `name` entries, and non-phone `telecom` entries, and sends the updated resource to `/Patient/{id}` (or updates the record in Demo Mode).
+- **Delete (`DELETE /Patient/{id}` or Demo Store):** Supports inline **Delete → Confirm / Cancel** per row, sending `DELETE /Patient/{id}` in live FHIR mode (stepping back a page if the last row on a higher page is removed) or removing the record from the local store in Demo Mode.
 - **Server & Network Error Parsing (`formatFhirError`):** Inspects Axios responses and extracts FHIR `OperationOutcome` `issue` messages (`diagnostics`, `details.text`, or `code`) alongside the HTTP status code, or reports network errors when no response is received.
 
 ---
