@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
-  import axios, { type AxiosResponse } from 'axios';
+  import { onMount } from 'svelte';
+  import axios from 'axios';
 
-  // Minimal FHIR R4 resource & search bundle interfaces used by this view
-  interface HumanName {
+  type Mode = 'live' | 'demo';
+
+  interface FhirHumanName {
     use?: string;
     family?: string;
     given?: string[];
-    text?: string;
   }
 
-  interface ContactPoint {
+  interface FhirContactPoint {
     system?: string;
     value?: string;
     use?: string;
@@ -19,11 +19,10 @@
   interface FhirPatient {
     resourceType: 'Patient';
     id?: string;
-    name?: HumanName[];
-    gender?: string;
+    name?: FhirHumanName[];
+    gender?: 'male' | 'female' | 'other' | 'unknown' | string;
     birthDate?: string;
-    telecom?: ContactPoint[];
-    [key: string]: unknown;
+    telecom?: FhirContactPoint[];
   }
 
   interface FhirBundleLink {
@@ -36,1025 +35,730 @@
   }
 
   interface FhirBundle {
+    resourceType: 'Bundle';
+    total?: number;
     link?: FhirBundleLink[];
     entry?: FhirBundleEntry[];
   }
 
-  interface FhirIssue {
-    severity?: string;
-    code?: string;
-    diagnostics?: string;
-    details?: { text?: string };
+  interface PatientRow {
+    id: string;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    gender: string;
+    birthDate: string;
+    phone: string;
+    raw: FhirPatient;
   }
 
-  interface FhirOperationOutcome {
-    resourceType?: string;
-    issue?: FhirIssue[];
-  }
+  const FHIR_BASE_URL = 'https://hapi.fhir.org/baseR4';
 
-  type SortOption =
-    | 'family,given'
-    | '-family,-given'
-    | '-_lastUpdated'
-    | 'birthdate'
-    | '-birthdate';
-
-  const fhirBaseUrl =
-    import.meta.env.VITE_FHIR_BASE_URL?.trim() || 'https://hapi.fhir.org/baseR4';
-  const targetRows = 10; // Desired visible rows per page after client-side noise filtering
-  const maxPagesPerStep = 20; // Safety cap to avoid excessive network loops on noisy sandbox pages
-  const demoStorageKey = 'patient_management_app_demo_fhir_v1';
-
-  const seededDemoPatients: FhirPatient[] = [
+  const INITIAL_DEMO_PATIENTS: FhirPatient[] = [
     {
       resourceType: 'Patient',
-      id: '101',
-      name: [{ use: 'official', family: 'Alvarez', given: ['Jordan'], text: 'Jordan Alvarez' }],
+      id: 'demo-1001',
+      name: [{ use: 'official', family: 'Stokes', given: ['Berta'] }],
       gender: 'female',
-      birthDate: '1988-04-19',
-      telecom: [{ system: 'phone', value: '+1-555-0142', use: 'mobile' }],
+      birthDate: '2000-02-14',
+      telecom: [{ system: 'phone', value: '555-345-9634', use: 'mobile' }]
     },
     {
       resourceType: 'Patient',
-      id: '102',
-      name: [{ use: 'official', family: 'Bennett', given: ['Maya'], text: 'Maya Bennett' }],
-      gender: 'female',
-      birthDate: '1994-11-03',
-      telecom: [{ system: 'phone', value: '+1-555-0188', use: 'mobile' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '103',
-      name: [{ use: 'official', family: 'Chen', given: ['David'], text: 'David Chen' }],
+      id: 'demo-1002',
+      name: [{ use: 'official', family: 'Alvarez', given: ['Jordan'] }],
       gender: 'male',
-      birthDate: '1976-08-27',
-      telecom: [{ system: 'phone', value: '+1-555-0129', use: 'home' }],
+      birthDate: '1988-09-22',
+      telecom: [{ system: 'phone', value: '+1-555-0192', use: 'mobile' }]
     },
     {
       resourceType: 'Patient',
-      id: '104',
-      name: [{ use: 'official', family: 'Diallo', given: ['Amadou'], text: 'Amadou Diallo' }],
-      gender: 'male',
-      birthDate: '1982-02-14',
-      telecom: [{ system: 'phone', value: '+1-555-0164', use: 'mobile' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '105',
-      name: [{ use: 'official', family: 'Foster', given: ['Elena'], text: 'Elena Foster' }],
+      id: 'demo-1003',
+      name: [{ use: 'official', family: 'Abad', given: ['Jenny'] }],
       gender: 'female',
-      birthDate: '1969-06-09',
+      birthDate: '1990-07-08',
+      telecom: [{ system: 'phone', value: '09981112233', use: 'home' }]
     },
     {
       resourceType: 'Patient',
-      id: '106',
-      name: [{ use: 'official', family: 'Garcia', given: ['Carlos'], text: 'Carlos Garcia' }],
+      id: 'demo-1004',
+      name: [{ use: 'official', family: 'Aaronson', given: ['Harry'] }],
       gender: 'male',
-      birthDate: '2001-01-22',
-      telecom: [{ system: 'phone', value: '+1-555-0191', use: 'mobile' }],
+      birthDate: '1992-11-01',
+      telecom: [{ system: 'phone', value: '555-234-8890', use: 'work' }]
     },
     {
       resourceType: 'Patient',
-      id: '107',
-      name: [{ use: 'official', family: 'Hayes', given: ['Hannah'], text: 'Hannah Hayes' }],
+      id: 'demo-1005',
+      name: [{ use: 'official', family: 'Okafor', given: ['Amara'] }],
       gender: 'female',
-      birthDate: '1991-09-12',
-      telecom: [{ system: 'phone', value: '+1-555-0137', use: 'mobile' }],
+      birthDate: '1985-04-19',
+      telecom: [{ system: 'phone', value: '555-876-4321', use: 'mobile' }]
     },
     {
       resourceType: 'Patient',
-      id: '108',
-      name: [{ use: 'official', family: 'Kowalski', given: ['Tomasz'], text: 'Tomasz Kowalski' }],
-      gender: 'male',
-      birthDate: '1985-12-05',
-      telecom: [{ system: 'phone', value: '+1-555-0175', use: 'work' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '109',
-      name: [{ use: 'official', family: 'Lin', given: ['Sophia'], text: 'Sophia Lin' }],
-      gender: 'female',
-      birthDate: '1998-03-30',
-      telecom: [{ system: 'phone', value: '+1-555-0153', use: 'mobile' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '110',
-      name: [{ use: 'official', family: 'Morgan', given: ['Sam'], text: 'Sam Morgan' }],
+      id: 'demo-1006',
+      name: [{ use: 'official', family: 'Chen', given: ['Marcus'] }],
       gender: 'other',
-      birthDate: '1990-07-17',
-      telecom: [{ system: 'phone', value: '+1-555-0118', use: 'mobile' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '111',
-      name: [{ use: 'official', family: 'Patel', given: ['Priya'], text: 'Priya Patel' }],
-      gender: 'female',
-      birthDate: '1987-05-24',
-      telecom: [{ system: 'phone', value: '+1-555-0196', use: 'mobile' }],
-    },
-    {
-      resourceType: 'Patient',
-      id: '112',
-      name: [{ use: 'official', family: 'Sullivan', given: ['Owen'], text: 'Owen Sullivan' }],
-      gender: 'male',
-      birthDate: '1973-10-11',
-      telecom: [{ system: 'phone', value: '+1-555-0149', use: 'home' }],
-    },
+      birthDate: '1995-12-03',
+      telecom: [{ system: 'phone', value: '555-654-1122', use: 'mobile' }]
+    }
   ];
 
-  let formSectionEl: HTMLElement | null = null;
-  let loadSeq = 0; // Monotonic counter to ignore stale responses from older requests
+  // Mode & dataset state
+  let mode: Mode = 'live';
+  let demoStore: FhirPatient[] = structuredClone(INITIAL_DEMO_PATIENTS);
+  let patients: PatientRow[] = [];
 
-  // Demo fallback state for reliable recruiter walkthroughs in hosted environments
-  let useDemoMode = false;
-  let autoFallbackActive = false;
-  let demoStore: FhirPatient[] = [];
-
-  // Patient list, sorting, and pagination state
-  let patients: FhirPatient[] = [];
-  let sortBy: SortOption = 'family,given';
-  let pageSize = 25;
-  let nextUrl: string | null = null;
-  let prevUrl: string | null = null;
-  let demoOffset = 0;
-  let pageNumber = 1;
-  let loading = false;
-  let statusMessage = '';
-  let errorMessage = '';
-
-  // Draft input values vs. submitted search query values
-  let searchName = '';
-  let searchPhone = '';
-  let activeSearchName = '';
-  let activeSearchPhone = '';
-
-  // Create/Edit form state
-  let editingPatient: FhirPatient | null = null;
-  let hadPhoneOnLoad = false; // Tracks whether an existing record originally had a phone entry
-  let givenName = '';
-  let familyName = '';
+  // Create / Update form state
+  let editingPatient: PatientRow | null = null;
+  let firstName = '';
+  let lastName = '';
   let gender = '';
   let birthDate = '';
   let phone = '';
   let formErrors: Record<string, string> = {};
-  let saving = false;
+  let submitting = false;
 
-  $: hasActiveSearch = Boolean(activeSearchName || activeSearchPhone);
+  // Search, sort, and pagination state
+  let searchName = '';
+  let searchPhone = '';
+  let sortBy = 'family,given';
+  let pageSize = 10;
+  let currentPage = 1;
+  let nextUrl: string | null = null;
+  let prevUrl: string | null = null;
+  let hasNextDemo = false;
+  let hasPrevDemo = false;
 
-  function cloneSeededPatients(): FhirPatient[] {
-    return seededDemoPatients.map((p) => ({
-      ...p,
-      name: p.name?.map((n) => ({ ...n, given: n.given ? [...n.given] : undefined })),
-      telecom: p.telecom?.map((t) => ({ ...t })),
-    }));
+  // UI feedback & delete state
+  let loading = false;
+  let deletingId: string | null = null;
+  let confirmDeleteId: string | null = null;
+  let statusMessage = '';
+  let errorMessage = '';
+
+  function formatGender(g?: string): string {
+    if (!g) return 'Unknown';
+    return g.charAt(0).toUpperCase() + g.slice(1).toLowerCase();
   }
 
-  function loadDemoStore(): FhirPatient[] {
-    try {
-      const raw = localStorage.getItem(demoStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as FhirPatient[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {
-      // Ignore storage access errors and fall back to seeded records
-    }
-    const fresh = cloneSeededPatients();
-    saveDemoStore(fresh);
-    return fresh;
+  function mapFhirPatientToRow(resource: FhirPatient): PatientRow | null {
+    if (!resource.id) return null;
+
+    const primaryName = resource.name?.[0];
+    const given = primaryName?.given?.join(' ').trim() || '';
+    const family = primaryName?.family?.trim() || '';
+    const fullName = `${given} ${family}`.trim();
+
+    // Filter out malformed/unnamed sandbox records
+    if (!fullName) return null;
+
+    const phoneEntry =
+      resource.telecom?.find((t) => t.system === 'phone' && t.value?.trim()) ||
+      resource.telecom?.find((t) => t.value?.trim());
+
+    return {
+      id: resource.id,
+      firstName: given,
+      lastName: family,
+      fullName,
+      gender: formatGender(resource.gender),
+      birthDate: resource.birthDate || '—',
+      phone: phoneEntry?.value?.trim() || '—',
+      raw: resource
+    };
   }
 
-  function saveDemoStore(records: FhirPatient[]): void {
-    try {
-      localStorage.setItem(demoStorageKey, JSON.stringify(records));
-    } catch {
-      // Ignore storage quota or privacy mode restrictions
-    }
-  }
-
-  function resetDemoRecords(): void {
-    demoStore = cloneSeededPatients();
-    saveDemoStore(demoStore);
-    demoOffset = 0;
-    statusMessage = 'Demo dataset reset to 12 sample FHIR R4 patients.';
-    errorMessage = '';
-    loadPatients('reset');
-  }
-
-  function setDataMode(demo: boolean, fromFallback = false): void {
-    useDemoMode = demo;
-    autoFallbackActive = demo && fromFallback;
-    if (demo) {
-      demoStore = loadDemoStore();
-    } else {
-      autoFallbackActive = false;
-    }
-    demoOffset = 0;
-    nextUrl = null;
-    prevUrl = null;
-    loadPatients('reset');
-  }
-
-  // Format today's date in local time (YYYY-MM-DD) so late-evening UTC rollover doesn't allow tomorrow
-  function getLocalTodayIso(): string {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  // Extract given/first and family/last name, falling back to `name[0].text` when structured parts are missing
-  function getFirstAndLastName(patient: FhirPatient): { first: string; last: string } {
-    const primary = patient.name?.[0];
-    let first = primary?.given?.[0]?.trim() ?? '';
-    let last = primary?.family?.trim() ?? '';
-
-    if ((!first || !last) && primary?.text?.trim()) {
-      const parts = primary.text.trim().split(/\s+/);
-      if (parts.length >= 2) {
-        first = first || parts[0];
-        last = last || parts.slice(1).join(' ');
-      }
-    }
-
-    return { first, last };
-  }
-
-  function formatFirstLast(patient: FhirPatient): string {
-    const { first, last } = getFirstAndLastName(patient);
-    return `${first} ${last}`.trim();
-  }
-
-  function extractPhone(patient: FhirPatient): string {
-    const phoneEntry = patient.telecom?.find((t) => t.system === 'phone');
-    return phoneEntry?.value?.trim() ?? '';
-  }
-
-  // Extract FHIR OperationOutcome diagnostics when available, falling back to HTTP/network error text
-  function formatFhirError(err: unknown, fallbackPrefix: string): string {
-    if (!axios.isAxiosError(err)) {
-      return `${fallbackPrefix}: unexpected error.`;
-    }
-
-    if (!err.response) {
-      return `${fallbackPrefix}: network error (${err.message}).`;
-    }
-
-    const status = err.response.status;
-    const data = err.response.data as FhirOperationOutcome | string | undefined;
-
-    let serverDetail = '';
-    if (data && typeof data === 'object' && Array.isArray(data.issue)) {
-      serverDetail = data.issue
-        .map((issue) => issue.diagnostics || issue.details?.text || issue.code)
-        .filter((msg): msg is string => Boolean(msg))
-        .join(' | ');
-    } else if (typeof data === 'string' && data.trim()) {
-      serverDetail = data.trim().slice(0, 200);
-    }
-
-    return serverDetail
-      ? `${fallbackPrefix} (HTTP ${status}): ${serverDetail}`
-      : `${fallbackPrefix} (HTTP ${status}): ${err.message}`;
-  }
-
-  // Filter out blank, numeric, or synthetic/test entries from the public sandbox
-  function isExcludedTestOrBlank(patient: FhirPatient, strictSearch = false): boolean {
-    const { first, last } = getFirstAndLastName(patient);
-
-    if (!first || !last) return true;
-
-    const fullName = `${first} ${last}`.trim();
-    const rawName = `${fullName} ${patient.name?.[0]?.text ?? ''}`.trim();
-    const lowerName = rawName.toLowerCase();
-
-    const letterCount = (fullName.match(/\p{L}/gu) ?? []).length;
-    if (letterCount < 2) return true;
-
-    const syntheticOrTestPatterns = [
-      /synthetic/,
-      /same-state/,
-      /test/,
-      /perftest/,
-      /testgiven/,
-      /testfamily/,
-      /oic-given/,
-      /oic-family/,
-      /pilottest/,
-      /medassist/,
-      /\bdummy\b/,
-      /\bfake\b/,
-      /\bsample\b/,
-      /\bmock\b/,
-      /\d{4}-\d{2}-\d{2}t\d{2}/,
-    ];
-
-    if (syntheticOrTestPatterns.some((pattern) => pattern.test(lowerName))) {
-      return true;
-    }
-
-    // Relax token shape rules during an explicit search so valid matching records aren't hidden
-    if (strictSearch) {
-      return false;
-    }
-
-    const nameParts = fullName.split(/\s+/);
-    return nameParts.some((part) => {
-      const cleaned = part.replace(/^[^a-zA-Z\p{L}]+|[^a-zA-Z\p{L}]+$/gu, '');
-      const hasDigits = /\d/.test(part);
-      const tooShort = cleaned.length < 2;
-      const tooManyHyphens = (part.match(/-/g)?.length ?? 0) >= 2;
-      return hasDigits || tooShort || tooManyHyphens;
-    });
-  }
-
-  function extractBundleLinks(bundle: FhirBundle): {
-    next: string | null;
-    previous: string | null;
-  } {
-    const links = bundle.link ?? [];
-    const next = links.find((l: FhirBundleLink) => l.relation === 'next')?.url ?? null;
-    const previous =
-      links.find((l: FhirBundleLink) => l.relation === 'previous')?.url ?? null;
-    return { next, previous };
-  }
-
-  function loadPatientsFromDemo(mode: 'reset' | 'next' | 'prev'): void {
-    const isExplicitSearch = Boolean(activeSearchName || activeSearchPhone);
-    const nameNeedle = activeSearchName.toLowerCase();
-    const phoneDigitsNeedle = activeSearchPhone.replace(/\D/g, '');
-    const phoneRawNeedle = activeSearchPhone.toLowerCase();
-
-    const filtered = demoStore.filter((patient) => {
-      if (isExcludedTestOrBlank(patient, isExplicitSearch)) return false;
-
-      if (nameNeedle) {
-        const full = formatFirstLast(patient).toLowerCase();
-        if (!full.includes(nameNeedle)) return false;
-      }
-
-      if (phoneRawNeedle) {
-        const rawPhone = extractPhone(patient);
-        const rawLower = rawPhone.toLowerCase();
-        const digits = rawPhone.replace(/\D/g, '');
-        const matchesDigits = phoneDigitsNeedle ? digits.includes(phoneDigitsNeedle) : false;
-        if (!rawLower.includes(phoneRawNeedle) && !matchesDigits) return false;
-      }
-
-      return true;
-    });
-
-    const sorted = [...filtered].sort((a, b) => {
-      const nameA = formatFirstLast(a).toLowerCase();
-      const nameB = formatFirstLast(b).toLowerCase();
-      const dobA = a.birthDate ?? '';
-      const dobB = b.birthDate ?? '';
-      const idA = Number(a.id ?? 0);
-      const idB = Number(b.id ?? 0);
-
-      switch (sortBy) {
-        case '-family,-given':
-          return nameB.localeCompare(nameA);
-        case 'birthdate':
-          return dobA.localeCompare(dobB);
-        case '-birthdate':
-          return dobB.localeCompare(dobA);
-        case '-_lastUpdated':
-          return idB - idA;
-        case 'family,given':
-        default:
-          return nameA.localeCompare(nameB);
-      }
-    });
-
-    const step = Math.min(targetRows, pageSize);
-
-    if (mode === 'reset') {
-      demoOffset = 0;
-      pageNumber = 1;
-    } else if (mode === 'next') {
-      if (demoOffset + step < sorted.length) {
-        demoOffset += step;
-        pageNumber += 1;
-      }
-    } else if (mode === 'prev') {
-      if (demoOffset > 0) {
-        demoOffset = Math.max(0, demoOffset - step);
-        pageNumber = Math.max(1, pageNumber - 1);
-      }
-    }
-
-    patients = sorted.slice(demoOffset, demoOffset + step);
-    prevUrl = demoOffset > 0 ? 'demo://prev' : null;
-    nextUrl = demoOffset + step < sorted.length ? 'demo://next' : null;
-  }
-
-  // Fetch filtered patients using FHIR bundle `next`/`previous` links until `targetRows` is reached
-  async function loadPatients(mode: 'reset' | 'next' | 'prev' = 'reset') {
-    const currentSeq = ++loadSeq;
-    loading = true;
-    errorMessage = '';
-
-    if (useDemoMode) {
-      loadPatientsFromDemo(mode);
-      loading = false;
-      return;
-    }
-
-    try {
-      const collected: FhirPatient[] = [];
-      let stepsTaken = 0;
-
-      let currentUrl: string | null = `${fhirBaseUrl}/Patient`;
-      let currentParams: Record<string, string | number | boolean> | undefined = {
-        _count: pageSize,
-        _sort: sortBy,
-        'name:missing': false,
-        ...(activeSearchName ? { name: activeSearchName } : {}),
-        ...(activeSearchPhone ? { telecom: activeSearchPhone } : {}),
-      };
-
-      let initialNext: string | null = null;
-      let initialPrev: string | null = null;
-      let latestNext: string | null = null;
-      let latestPrev: string | null = null;
-
-      if (mode === 'next') {
-        if (!nextUrl) {
-          if (currentSeq === loadSeq) loading = false;
-          return;
-        }
-        currentUrl = nextUrl;
-        currentParams = undefined;
-      } else if (mode === 'prev') {
-        if (!prevUrl) {
-          if (currentSeq === loadSeq) loading = false;
-          return;
-        }
-        currentUrl = prevUrl;
-        currentParams = undefined;
-      } else {
-        pageNumber = 1;
-      }
-
-      const isExplicitSearch = Boolean(activeSearchName || activeSearchPhone);
-
-      while (currentUrl && collected.length < targetRows && stepsTaken < maxPagesPerStep) {
-        let response: AxiosResponse<FhirBundle>;
-
-        if (currentParams) {
-          response = await axios.get<FhirBundle>(currentUrl, {
-            params: currentParams,
-            headers: { 'Cache-Control': 'no-cache' },
-            timeout: 12000,
-          });
-        } else {
-          response = await axios.get<FhirBundle>(currentUrl, {
-            headers: { 'Cache-Control': 'no-cache' },
-            timeout: 12000,
-          });
-        }
-
-        // Abort if a newer sort, search, or page change superseded this request
-        if (currentSeq !== loadSeq) return;
-
-        stepsTaken += 1;
-        const bundleLinks = extractBundleLinks(response.data);
-
-        if (stepsTaken === 1) {
-          initialNext = bundleLinks.next;
-          initialPrev = bundleLinks.previous;
-        }
-        latestNext = bundleLinks.next;
-        latestPrev = bundleLinks.previous;
-
-        const entries = response.data.entry ?? [];
-        for (const entry of entries) {
-          const resource = entry.resource;
-          if (!resource) continue;
-          if (isExcludedTestOrBlank(resource, isExplicitSearch)) continue;
-
-          if (!collected.some((item) => item.id && item.id === resource.id)) {
-            collected.push(resource);
-          }
-          if (collected.length >= targetRows) break;
-        }
-
-        if (collected.length < targetRows) {
-          currentUrl = mode === 'prev' ? bundleLinks.previous : bundleLinks.next;
-          currentParams = undefined;
-        } else {
-          break;
-        }
-      }
-
-      if (currentSeq !== loadSeq) return;
-
-      if (mode === 'next') {
-        pageNumber += 1;
-        nextUrl = latestNext;
-        prevUrl = initialPrev;
-      } else if (mode === 'prev') {
-        pageNumber = Math.max(1, pageNumber - 1);
-        nextUrl = initialNext;
-        prevUrl = latestPrev;
-      } else {
-        nextUrl = latestNext;
-        prevUrl = initialPrev;
-      }
-
-      patients = collected;
-    } catch (err: unknown) {
-      if (currentSeq === loadSeq) {
-        const shouldFallback =
-          !axios.isAxiosError(err) ||
-          !err.response ||
-          err.response.status >= 500 ||
-          err.code === 'ECONNABORTED';
-
-        if (shouldFallback) {
-          useDemoMode = true;
-          autoFallbackActive = true;
-          demoStore = loadDemoStore();
-          loadPatientsFromDemo(mode);
-        } else {
-          errorMessage = formatFhirError(err, 'Failed to load patients');
-        }
-      }
-    } finally {
-      if (currentSeq === loadSeq) {
-        loading = false;
-      }
-    }
-  }
-
-  function applySort(nextSort: SortOption) {
-    if (sortBy === nextSort) return;
-    sortBy = nextSort;
-    statusMessage = '';
-    nextUrl = null;
-    prevUrl = null;
-    loadPatients('reset');
-  }
-
-  function toggleNameSort() {
-    applySort(sortBy === 'family,given' ? '-family,-given' : 'family,given');
-  }
-
-  function toggleBirthDateSort() {
-    applySort(sortBy === 'birthdate' ? '-birthdate' : 'birthdate');
-  }
-
-  function getNameSortArrow(): string {
-    if (sortBy === 'family,given') return '↑';
-    if (sortBy === '-family,-given') return '↓';
-    return '↕';
-  }
-
-  function getBirthDateSortArrow(): string {
-    if (sortBy === 'birthdate') return '↑';
-    if (sortBy === '-birthdate') return '↓';
-    return '↕';
-  }
-
-  function handleSortOrSizeChange() {
-    statusMessage = '';
-    nextUrl = null;
-    prevUrl = null;
-    loadPatients('reset');
-  }
-
-  function handleSearchSubmit(event: Event) {
-    event.preventDefault();
-    activeSearchName = searchName.trim();
-    activeSearchPhone = searchPhone.trim();
-    statusMessage = '';
-    nextUrl = null;
-    prevUrl = null;
-    loadPatients('reset');
-  }
-
-  function clearSearch() {
-    searchName = '';
-    searchPhone = '';
-    activeSearchName = '';
-    activeSearchPhone = '';
-    statusMessage = '';
-    nextUrl = null;
-    prevUrl = null;
-    loadPatients('reset');
-  }
-
-  // Populate the form for editing and scroll it into view
-  async function startEdit(patient: FhirPatient) {
-    editingPatient = patient;
-    formErrors = {};
-    statusMessage = '';
-    errorMessage = '';
-
-    const { first, last } = getFirstAndLastName(patient);
-    const existingPhone = extractPhone(patient);
-
-    givenName = first;
-    familyName = last;
-    gender = patient.gender ?? '';
-    // Normalize ISO timestamps (e.g., "...Z") to YYYY-MM-DD for <input type="date">
-    birthDate = patient.birthDate?.slice(0, 10) ?? '';
-    phone = existingPhone;
-    hadPhoneOnLoad = Boolean(existingPhone);
-
-    await tick();
-    formSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
-  function resetForm() {
-    editingPatient = null;
-    hadPhoneOnLoad = false;
-    givenName = '';
-    familyName = '';
-    gender = '';
-    birthDate = '';
-    phone = '';
-    formErrors = {};
-  }
-
-  function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && editingPatient && !saving) {
-      resetForm();
-    }
-  }
-
-  // Validate required fields, non-future birth date, and conditional phone requirements
   function validateForm(): boolean {
     const errors: Record<string, string> = {};
-    const todayIso = getLocalTodayIso();
-    const isEditing = Boolean(editingPatient?.id);
+    const trimmedFirst = firstName.trim();
+    const trimmedLast = lastName.trim();
+    const trimmedPhone = phone.trim();
 
-    if (!givenName.trim()) {
-      errors.givenName = 'First (given) name is required.';
+    if (!trimmedFirst) {
+      errors.firstName = 'First name is required.';
+    } else if (!/^[A-Za-zÀ-ÖØ-öø-ÿ' -]{1,50}$/.test(trimmedFirst)) {
+      errors.firstName = 'Enter a valid first name.';
     }
-    if (!familyName.trim()) {
-      errors.familyName = 'Last (family) name is required.';
+
+    if (!trimmedLast) {
+      errors.lastName = 'Last name is required.';
+    } else if (!/^[A-Za-zÀ-ÖØ-öø-ÿ' -]{1,50}$/.test(trimmedLast)) {
+      errors.lastName = 'Enter a valid last name.';
     }
-    if (!['male', 'female', 'other', 'unknown'].includes(gender)) {
-      errors.gender = 'Please select a valid gender.';
+
+    if (!gender) {
+      errors.gender = 'Please select a gender.';
     }
+
     if (!birthDate) {
       errors.birthDate = 'Date of birth is required.';
-    } else if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > todayIso) {
-      errors.birthDate = 'Enter a valid past or current date (YYYY-MM-DD).';
+    } else {
+      const dob = new Date(birthDate);
+      const today = new Date();
+      if (Number.isNaN(dob.getTime())) {
+        errors.birthDate = 'Enter a valid date.';
+      } else if (dob > today) {
+        errors.birthDate = 'Date of birth cannot be in the future.';
+      }
     }
 
-    const trimmedPhone = phone.trim();
-    const digitsOnly = trimmedPhone.replace(/\D/g, '');
-    // Phone is required on create, or on edit if the patient already had a phone number
-    const phoneRequired = !isEditing || hadPhoneOnLoad;
-
-    if (!trimmedPhone && phoneRequired) {
+    if (!trimmedPhone) {
       errors.phone = 'Phone number is required.';
-    } else if (trimmedPhone && (digitsOnly.length < 7 || digitsOnly.length > 15)) {
-      errors.phone = 'Enter a valid phone number (7–15 digits).';
+    } else if (!/^[+()0-9\s.-]{7,20}$/.test(trimmedPhone)) {
+      errors.phone = 'Enter a valid phone number (7–20 digits/characters).';
     }
 
     formErrors = errors;
     return Object.keys(errors).length === 0;
   }
 
-  // Construct the FHIR Patient payload while preserving extra names/telecom entries on update
-  function buildPatientPayload(): FhirPatient {
-    const first = givenName.trim();
-    const last = familyName.trim();
-    const trimmedPhone = phone.trim();
-
-    const updatedName: HumanName = {
-      ...(editingPatient?.name?.[0] ?? { use: 'official' }),
-      given: [first],
-      family: last,
-      text: `${first} ${last}`.trim(),
-    };
-
-    const remainingName = editingPatient?.name?.slice(1) ?? [];
-    const otherTelecom =
-      editingPatient?.telecom?.filter((t) => t.system !== 'phone') ?? [];
-    const existingPhoneEntry = editingPatient?.telecom?.find(
-      (t) => t.system === 'phone'
-    );
-
-    const updatedTelecom: ContactPoint[] = [...otherTelecom];
-    if (trimmedPhone) {
-      updatedTelecom.push({
-        ...(existingPhoneEntry ?? { system: 'phone', use: 'mobile' }),
-        system: 'phone',
-        value: trimmedPhone,
-      });
-    }
-
-    if (editingPatient?.id) {
-      return {
-        ...editingPatient,
-        resourceType: 'Patient',
-        id: editingPatient.id,
-        name: [updatedName, ...remainingName],
-        gender,
-        birthDate,
-        ...(updatedTelecom.length > 0 ? { telecom: updatedTelecom } : { telecom: [] }),
-      };
-    }
+  function buildFhirPayload(existing?: FhirPatient): FhirPatient {
+    const otherTelecoms =
+      existing?.telecom?.filter((t) => t.system !== 'phone') || [];
 
     return {
+      ...(existing || {}),
       resourceType: 'Patient',
-      name: [updatedName],
-      gender,
+      ...(existing?.id ? { id: existing.id } : {}),
+      name: [
+        {
+          use: 'official',
+          family: lastName.trim(),
+          given: [firstName.trim()]
+        }
+      ],
+      gender: gender.toLowerCase(),
       birthDate,
-      ...(updatedTelecom.length > 0 ? { telecom: updatedTelecom } : {}),
+      telecom: [
+        {
+          system: 'phone',
+          value: phone.trim(),
+          use: 'mobile'
+        },
+        ...otherTelecoms
+      ]
     };
   }
 
-  // Submit create (`POST`) or update (`PUT`) to FHIR server or local demo store
-  async function handleSavePatient(event: Event) {
-    event.preventDefault();
-    statusMessage = '';
+  function resetForm() {
+    editingPatient = null;
+    firstName = '';
+    lastName = '';
+    gender = '';
+    birthDate = '';
+    phone = '';
+    formErrors = {};
+  }
+
+  function startEditPatient(row: PatientRow) {
     errorMessage = '';
+    statusMessage = '';
+    formErrors = {};
+    editingPatient = row;
+    firstName = row.firstName;
+    lastName = row.lastName;
+    gender = row.raw.gender?.toLowerCase() || '';
+    birthDate = row.birthDate !== '—' ? row.birthDate : '';
+    phone = row.phone !== '—' ? row.phone : '';
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function applyDemoQuery(page = 1) {
+    let filtered = demoStore
+      .map(mapFhirPatientToRow)
+      .filter((row): row is PatientRow => row !== null);
+
+    if (searchName.trim()) {
+      const q = searchName.trim().toLowerCase();
+      filtered = filtered.filter((p) => p.fullName.toLowerCase().includes(q));
+    }
+
+    if (searchPhone.trim()) {
+      const q = searchPhone.trim().toLowerCase();
+      filtered = filtered.filter((p) => p.phone.toLowerCase().includes(q));
+    }
+
+    filtered.sort((a, b) => {
+      if (sortBy === '-family,-given') {
+        return b.lastName.localeCompare(a.lastName) || b.firstName.localeCompare(a.firstName);
+      }
+      if (sortBy === 'birthdate') {
+        return a.birthDate.localeCompare(b.birthDate);
+      }
+      if (sortBy === '-birthdate') {
+        return b.birthDate.localeCompare(a.birthDate);
+      }
+      return a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName);
+    });
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const safePage = Math.min(Math.max(1, page), totalPages);
+    const start = (safePage - 1) * pageSize;
+
+    currentPage = safePage;
+    patients = filtered.slice(start, start + pageSize);
+    hasPrevDemo = safePage > 1;
+    hasNextDemo = safePage < totalPages;
+    nextUrl = null;
+    prevUrl = null;
+  }
+
+  async function fetchPatients(targetUrl?: string, targetPage = 1) {
+    loading = true;
+    errorMessage = '';
+    confirmDeleteId = null;
+
+    if (mode === 'demo') {
+      applyDemoQuery(targetPage);
+      loading = false;
+      return;
+    }
+
+    try {
+      let response;
+      if (targetUrl) {
+        response = await axios.get<FhirBundle>(targetUrl, {
+          headers: { Accept: 'application/fhir+json' }
+        });
+      } else {
+        const params: Record<string, string | number> = {
+          _count: pageSize,
+          _sort: sortBy
+        };
+        if (searchName.trim()) params.name = searchName.trim();
+        if (searchPhone.trim()) params.telecom = searchPhone.trim();
+
+        response = await axios.get<FhirBundle>(`${FHIR_BASE_URL}/Patient`, {
+          params,
+          headers: { Accept: 'application/fhir+json' }
+        });
+      }
+
+      const bundle = response.data;
+      const entries = bundle.entry || [];
+
+      patients = entries
+        .map((entry) => (entry.resource ? mapFhirPatientToRow(entry.resource) : null))
+        .filter((row): row is PatientRow => row !== null);
+
+      nextUrl = bundle.link?.find((l) => l.relation === 'next')?.url || null;
+      prevUrl =
+        bundle.link?.find((l) => l.relation === 'previous' || l.relation === 'prev')?.url ||
+        null;
+      currentPage = targetPage;
+    } catch (err: any) {
+      errorMessage =
+        err?.response?.data?.issue?.[0]?.diagnostics ||
+        err?.message ||
+        'Unable to reach the FHIR server. Switch to Demo Mode (Seeded) to continue testing.';
+      patients = [];
+      nextUrl = null;
+      prevUrl = null;
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function handleFormSubmit() {
+    errorMessage = '';
+    statusMessage = '';
 
     if (!validateForm()) return;
 
-    saving = true;
-    const payload = buildPatientPayload();
+    submitting = true;
+    try {
+      if (editingPatient) {
+        const payload = buildFhirPayload(editingPatient.raw);
+
+        if (mode === 'live') {
+          await axios.put(
+            `${FHIR_BASE_URL}/Patient/${encodeURIComponent(editingPatient.id)}`,
+            payload,
+            {
+              headers: {
+                'Content-Type': 'application/fhir+json',
+                Accept: 'application/fhir+json'
+              }
+            }
+          );
+          statusMessage = `Updated patient "${firstName.trim()} ${lastName.trim()}" (ID: ${editingPatient.id}).`;
+          resetForm();
+          await fetchPatients(undefined, currentPage);
+        } else {
+          demoStore = demoStore.map((p) => (p.id === editingPatient?.id ? payload : p));
+          statusMessage = `Updated patient "${firstName.trim()} ${lastName.trim()}" in Demo Mode.`;
+          resetForm();
+          applyDemoQuery(currentPage);
+        }
+      } else {
+        const payload = buildFhirPayload();
+
+        if (mode === 'live') {
+          const res = await axios.post<FhirPatient>(`${FHIR_BASE_URL}/Patient`, payload, {
+            headers: {
+              'Content-Type': 'application/fhir+json',
+              Accept: 'application/fhir+json'
+            }
+          });
+          const createdId = res.data?.id || 'assigned';
+          statusMessage = `Created patient "${firstName.trim()} ${lastName.trim()}" (FHIR ID: ${createdId}).`;
+          resetForm();
+          await fetchPatients(undefined, 1);
+        } else {
+          const newDemoRecord: FhirPatient = {
+            ...payload,
+            id: `demo-${Math.floor(1000 + Math.random() * 9000)}`
+          };
+          demoStore = [newDemoRecord, ...demoStore];
+          statusMessage = `Created patient "${firstName.trim()} ${lastName.trim()}" (${newDemoRecord.id}) in Demo Mode.`;
+          resetForm();
+          applyDemoQuery(1);
+        }
+      }
+    } catch (err: any) {
+      errorMessage =
+        err?.response?.data?.issue?.[0]?.diagnostics ||
+        err?.message ||
+        'Failed to save patient record.';
+    } finally {
+      submitting = false;
+    }
+  }
+
+  async function handleDeletePatient(row: PatientRow) {
+    errorMessage = '';
+    statusMessage = '';
+    deletingId = row.id;
 
     try {
-      if (useDemoMode) {
-        const editingId = editingPatient?.id;
-        if (editingId) {
-          demoStore = demoStore.map((item) =>
-            item.id === editingId ? { ...payload, id: editingId } : item
-          );
-          saveDemoStore(demoStore);
-          statusMessage = `Updated demo patient "${formatFirstLast(payload)}" (ID: ${editingId}).`;
-        } else {
-          const maxNumericId = demoStore.reduce((max, item) => {
-            const parsed = Number.parseInt(item.id ?? '', 10);
-            return Number.isFinite(parsed) && parsed > max ? parsed : max;
-          }, 100);
-          const createdId = String(maxNumericId + 1);
-          demoStore = [{ ...payload, id: createdId }, ...demoStore];
-          saveDemoStore(demoStore);
-          statusMessage = `Created demo patient "${formatFirstLast(payload)}" (ID: ${createdId}).`;
+      if (mode === 'live') {
+        await axios.delete(`${FHIR_BASE_URL}/Patient/${encodeURIComponent(row.id)}`, {
+          headers: { Accept: 'application/fhir+json' }
+        });
+
+        if (editingPatient?.id === row.id) {
+          resetForm();
         }
 
-        resetForm();
-        loadPatients('reset');
-        return;
-      }
+        statusMessage = `Deleted patient "${row.fullName}" (ID: ${row.id}) from FHIR server.`;
 
-      if (editingPatient?.id) {
-        const res = await axios.put<FhirPatient>(
-          `${fhirBaseUrl}/Patient/${editingPatient.id}`,
-          payload,
-          { headers: { 'Content-Type': 'application/fhir+json' }, timeout: 12000 }
-        );
-        if (!res.data || res.status < 200 || res.status >= 300) {
-          throw new Error(`Unexpected response status ${res.status}`);
-        }
-        statusMessage = `Updated patient "${formatFirstLast(payload)}" (ID: ${editingPatient.id}).`;
+        // If the last row on page > 1 was deleted, step back a page
+        const nextTargetPage = patients.length === 1 && currentPage > 1 ? currentPage - 1 : currentPage;
+        await fetchPatients(undefined, nextTargetPage);
       } else {
-        const res = await axios.post<FhirPatient>(
-          `${fhirBaseUrl}/Patient`,
-          payload,
-          { headers: { 'Content-Type': 'application/fhir+json' }, timeout: 12000 }
-        );
-        if (!res.data || res.status < 200 || res.status >= 300) {
-          throw new Error(`Unexpected response status ${res.status}`);
+        demoStore = demoStore.filter((p) => p.id !== row.id);
+        if (editingPatient?.id === row.id) {
+          resetForm();
         }
-        const createdId = res.data?.id ?? 'assigned by server';
-        statusMessage = `Created patient "${formatFirstLast(payload)}" (ID: ${createdId}).`;
+        statusMessage = `Deleted patient "${row.fullName}" (ID: ${row.id}) in Demo Mode.`;
+        applyDemoQuery(currentPage);
       }
-
-      resetForm();
-      await loadPatients('reset');
-    } catch (err: unknown) {
-      const actionLabel = editingPatient?.id ? 'Update failed' : 'Create failed';
-      errorMessage = formatFhirError(err, actionLabel);
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (mode === 'live' && (status === 403 || status === 405 || status === 412)) {
+        errorMessage = `The public FHIR server rejected DELETE for Patient/${row.id} (HTTP ${status}). Switch to Demo Mode (Seeded) to test deletion locally.`;
+      } else {
+        errorMessage =
+          err?.response?.data?.issue?.[0]?.diagnostics ||
+          err?.message ||
+          `Failed to delete patient ${row.id}.`;
+      }
     } finally {
-      saving = false;
+      deletingId = null;
+      confirmDeleteId = null;
+    }
+  }
+
+  function switchMode(nextMode: Mode) {
+    if (mode === nextMode) return;
+    mode = nextMode;
+    statusMessage = '';
+    errorMessage = '';
+    resetForm();
+    fetchPatients(undefined, 1);
+  }
+
+  function handleSearch() {
+    statusMessage = '';
+    fetchPatients(undefined, 1);
+  }
+
+  function handleClearSearch() {
+    searchName = '';
+    searchPhone = '';
+    sortBy = 'family,given';
+    statusMessage = '';
+    fetchPatients(undefined, 1);
+  }
+
+  function handleNextPage() {
+    if (mode === 'demo') {
+      if (hasNextDemo) applyDemoQuery(currentPage + 1);
+    } else if (nextUrl) {
+      fetchPatients(nextUrl, currentPage + 1);
+    }
+  }
+
+  function handlePrevPage() {
+    if (mode === 'demo') {
+      if (hasPrevDemo) applyDemoQuery(currentPage - 1);
+    } else if (prevUrl) {
+      fetchPatients(prevUrl, Math.max(1, currentPage - 1));
     }
   }
 
   onMount(() => {
-    loadPatients('reset');
+    fetchPatients(undefined, 1);
   });
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
-
-<div class="min-h-screen bg-stone-50 text-stone-800">
-  <main class="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-    <!-- App Header -->
-    <header class="text-center space-y-1.5">
-      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-xs font-semibold tracking-wide">
-        <span class="h-1.5 w-1.5 rounded-full bg-orange-600"></span>
-        <span>HL7 FHIR R4 • Svelte + TypeScript</span>
+<main class="min-h-screen bg-[#faf9f7] px-4 py-10 text-slate-900 sm:px-6 lg:px-8">
+  <div class="mx-auto max-w-5xl space-y-6">
+    <!-- Header -->
+    <header class="text-center space-y-3">
+      <div
+        class="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50/70 px-3.5 py-1 text-xs font-medium text-orange-700"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-orange-500"></span>
+        HL7 FHIR R4 • Svelte + TypeScript
       </div>
-      <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900">
+
+      <h1 class="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">
         Patient Management App
       </h1>
-      <p class="text-sm text-stone-500">
-        Search, create, and update FHIR <code class="font-mono text-xs text-stone-700">Patient</code> resources
+      <p class="text-sm text-slate-600">
+        Search, create, update, and delete FHIR
+        <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">
+          Patient
+        </code>
+        resources
       </p>
 
-      <div class="pt-2 flex flex-wrap items-center justify-center gap-2 text-xs">
+      <!-- Mode Toggle -->
+      <div class="flex items-center justify-center gap-2 pt-1">
         <button
           type="button"
-          on:click={() => setDataMode(false)}
-          class={`px-3 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
-            !useDemoMode
-              ? 'bg-stone-900 text-white border-stone-900'
-              : 'bg-white text-stone-600 border-stone-300 hover:bg-stone-100'
-          }`}
+          on:click={() => switchMode('live')}
+          class="rounded-full px-4 py-1.5 text-xs font-semibold transition {mode === 'live'
+            ? 'bg-slate-900 text-white shadow-sm'
+            : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}"
         >
           Live FHIR Endpoint
         </button>
         <button
           type="button"
-          on:click={() => setDataMode(true, false)}
-          class={`px-3 py-1 rounded-full font-medium border transition-colors cursor-pointer ${
-            useDemoMode
-              ? 'bg-orange-600 text-white border-orange-600'
-              : 'bg-white text-stone-600 border-stone-300 hover:bg-stone-100'
-          }`}
+          on:click={() => switchMode('demo')}
+          class="rounded-full px-4 py-1.5 text-xs font-semibold transition {mode === 'demo'
+            ? 'bg-slate-900 text-white shadow-sm'
+            : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}"
         >
           Demo Mode (Seeded)
         </button>
-        {#if useDemoMode}
-          <button
-            type="button"
-            on:click={resetDemoRecords}
-            class="px-2.5 py-1 rounded-full font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-          >
-            Reset Sample Data
-          </button>
-        {/if}
       </div>
     </header>
 
-    {#if autoFallbackActive}
-      <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex flex-wrap items-center justify-between gap-2">
-        <span>
-          Live FHIR server was slow or unreachable, so <strong>Demo Mode</strong> activated automatically with sample patients.
-        </span>
+    <!-- Status / Error Banners -->
+    {#if statusMessage}
+      <div
+        class="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+      >
+        <span>{statusMessage}</span>
         <button
           type="button"
-          on:click={() => setDataMode(false)}
-          class="text-xs font-semibold underline hover:text-amber-950 cursor-pointer"
+          class="text-xs font-semibold text-emerald-700 hover:underline"
+          on:click={() => (statusMessage = '')}
         >
-          Retry Live FHIR
+          Dismiss
         </button>
       </div>
     {/if}
 
-    <!-- Create / Edit Patient Form -->
-    <section
-      bind:this={formSectionEl}
-      class={`bg-white border border-stone-200 border-t-4 rounded-xl p-5 sm:p-6 shadow-sm transition-colors ${
-        editingPatient ? 'border-t-amber-500' : 'border-t-orange-600'
-      }`}
-    >
-      <div class="flex items-center justify-between mb-4">
-        <div class="flex items-center gap-2.5">
-          <h2 class="text-lg font-semibold text-stone-900">
-            {editingPatient ? 'Edit Patient' : 'Create New Patient'}
-          </h2>
-          {#if editingPatient}
-            <span class="px-2 py-0.5 text-xs font-mono font-medium rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-              ID: {editingPatient.id}
-            </span>
-          {/if}
-        </div>
-        {#if editingPatient}
-          <button
-            type="button"
-            on:click={resetForm}
-            class="text-xs font-medium px-2.5 py-1 rounded-md text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition-colors cursor-pointer"
-          >
-            Cancel Edit (Esc)
-          </button>
-        {/if}
+    {#if errorMessage}
+      <div
+        class="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+      >
+        <span>{errorMessage}</span>
+        <button
+          type="button"
+          class="text-xs font-semibold text-red-700 hover:underline"
+          on:click={() => (errorMessage = '')}
+        >
+          Dismiss
+        </button>
       </div>
+    {/if}
 
-      <form on:submit={handleSavePatient} novalidate class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div>
-          <label for="givenName" class="block text-sm font-medium text-stone-700 mb-1">
-            First Name <span class="text-orange-600">*</span>
-          </label>
-          <input
-            id="givenName"
-            type="text"
-            bind:value={givenName}
-            placeholder="e.g., Jordan"
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-          />
-          {#if formErrors.givenName}
-            <p class="text-xs text-red-600 mt-1">{formErrors.givenName}</p>
-          {/if}
-        </div>
-
-        <div>
-          <label for="familyName" class="block text-sm font-medium text-stone-700 mb-1">
-            Last Name <span class="text-orange-600">*</span>
-          </label>
-          <input
-            id="familyName"
-            type="text"
-            bind:value={familyName}
-            placeholder="e.g., Alvarez"
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-          />
-          {#if formErrors.familyName}
-            <p class="text-xs text-red-600 mt-1">{formErrors.familyName}</p>
-          {/if}
-        </div>
-
-        <div>
-          <label for="gender" class="block text-sm font-medium text-stone-700 mb-1">
-            Gender <span class="text-orange-600">*</span>
-          </label>
-          <select
-            id="gender"
-            bind:value={gender}
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 bg-white focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-          >
-            <option value="">Select gender...</option>
-            <option value="female">Female</option>
-            <option value="male">Male</option>
-            <option value="other">Other</option>
-            <option value="unknown">Unknown</option>
-          </select>
-          {#if formErrors.gender}
-            <p class="text-xs text-red-600 mt-1">{formErrors.gender}</p>
-          {/if}
-        </div>
-
-        <div>
-          <label for="birthDate" class="block text-sm font-medium text-stone-700 mb-1">
-            Date of Birth <span class="text-orange-600">*</span>
-          </label>
-          <input
-            id="birthDate"
-            type="date"
-            max={getLocalTodayIso()}
-            bind:value={birthDate}
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-          />
-          {#if formErrors.birthDate}
-            <p class="text-xs text-red-600 mt-1">{formErrors.birthDate}</p>
-          {/if}
-        </div>
-
-        <div class="md:col-span-2">
-          <label for="phone" class="block text-sm font-medium text-stone-700 mb-1">
-            Phone Number
-            {#if editingPatient && !hadPhoneOnLoad}
-              <span class="text-xs font-normal text-stone-500">(Optional for existing record)</span>
-            {:else}
-              <span class="text-orange-600">*</span>
+    <!-- Create / Update Patient Form Card -->
+    <section
+      class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+    >
+      <div class="h-1.5 w-full {editingPatient ? 'bg-amber-500' : 'bg-[#f04e00]'}"></div>
+      <div class="p-6">
+        <div class="mb-4 flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold text-slate-900">
+              {editingPatient ? `Update Patient (${editingPatient.fullName})` : 'Create New Patient'}
+            </h2>
+            {#if editingPatient}
+              <p class="text-xs text-slate-500">
+                Editing FHIR Resource ID:
+                <span class="font-mono text-slate-700">{editingPatient.id}</span>
+              </p>
             {/if}
-          </label>
-          <input
-            id="phone"
-            type="tel"
-            bind:value={phone}
-            placeholder="e.g., +1-555-0192"
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
-          />
-          {#if formErrors.phone}
-            <p class="text-xs text-red-600 mt-1">{formErrors.phone}</p>
+          </div>
+
+          {#if editingPatient}
+            <button
+              type="button"
+              on:click={resetForm}
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel Edit
+            </button>
           {/if}
         </div>
 
-        <div class="md:col-span-2 flex items-center gap-3 pt-1">
-          <button
-            type="submit"
-            disabled={saving}
-            class="px-4 py-2 text-sm font-medium rounded-lg bg-orange-600 text-white hover:bg-orange-700 active:bg-orange-800 disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
-          >
-            {saving
-              ? 'Saving...'
-              : editingPatient
-                ? 'Update Patient'
-                : 'Create Patient'}
-          </button>
-        </div>
-      </form>
+        <form on:submit|preventDefault={handleFormSubmit} class="space-y-4" novalidate>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <!-- First Name -->
+            <div>
+              <label for="firstName" class="mb-1 block text-xs font-semibold text-slate-700">
+                First Name <span class="text-red-500">*</span>
+              </label>
+              <input
+                id="firstName"
+                type="text"
+                bind:value={firstName}
+                placeholder="e.g., Jordan"
+                class="w-full rounded-lg border px-3 py-2 text-sm outline-none transition focus:ring-2 {formErrors.firstName
+                  ? 'border-red-400 focus:ring-red-200'
+                  : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'}"
+              />
+              {#if formErrors.firstName}
+                <p class="mt-1 text-xs text-red-600">{formErrors.firstName}</p>
+              {/if}
+            </div>
+
+            <!-- Last Name -->
+            <div>
+              <label for="lastName" class="mb-1 block text-xs font-semibold text-slate-700">
+                Last Name <span class="text-red-500">*</span>
+              </label>
+              <input
+                id="lastName"
+                type="text"
+                bind:value={lastName}
+                placeholder="e.g., Alvarez"
+                class="w-full rounded-lg border px-3 py-2 text-sm outline-none transition focus:ring-2 {formErrors.lastName
+                  ? 'border-red-400 focus:ring-red-200'
+                  : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'}"
+              />
+              {#if formErrors.lastName}
+                <p class="mt-1 text-xs text-red-600">{formErrors.lastName}</p>
+              {/if}
+            </div>
+
+            <!-- Gender -->
+            <div>
+              <label for="gender" class="mb-1 block text-xs font-semibold text-slate-700">
+                Gender <span class="text-red-500">*</span>
+              </label>
+              <select
+                id="gender"
+                bind:value={gender}
+                class="w-full rounded-lg border bg-white px-3 py-2 text-sm outline-none transition focus:ring-2 {formErrors.gender
+                  ? 'border-red-400 focus:ring-red-200'
+                  : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'}"
+              >
+                <option value="">Select gender...</option>
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+                <option value="other">Other</option>
+                <option value="unknown">Unknown</option>
+              </select>
+              {#if formErrors.gender}
+                <p class="mt-1 text-xs text-red-600">{formErrors.gender}</p>
+              {/if}
+            </div>
+
+            <!-- Date of Birth -->
+            <div>
+              <label for="birthDate" class="mb-1 block text-xs font-semibold text-slate-700">
+                Date of Birth <span class="text-red-500">*</span>
+              </label>
+              <input
+                id="birthDate"
+                type="date"
+                bind:value={birthDate}
+                class="w-full rounded-lg border px-3 py-2 text-sm outline-none transition focus:ring-2 {formErrors.birthDate
+                  ? 'border-red-400 focus:ring-red-200'
+                  : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'}"
+              />
+              {#if formErrors.birthDate}
+                <p class="mt-1 text-xs text-red-600">{formErrors.birthDate}</p>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Phone Number -->
+          <div>
+            <label for="phone" class="mb-1 block text-xs font-semibold text-slate-700">
+              Phone Number <span class="text-red-500">*</span>
+            </label>
+            <input
+              id="phone"
+              type="tel"
+              bind:value={phone}
+              placeholder="e.g., +1-555-0192"
+              class="w-full rounded-lg border px-3 py-2 text-sm outline-none transition focus:ring-2 {formErrors.phone
+                ? 'border-red-400 focus:ring-red-200'
+                : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'}"
+            />
+            {#if formErrors.phone}
+              <p class="mt-1 text-xs text-red-600">{formErrors.phone}</p>
+            {/if}
+          </div>
+
+          <div class="flex items-center gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={submitting}
+              class="rounded-lg px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition disabled:opacity-60 {editingPatient
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-[#f04e00] hover:bg-[#d94600]'}"
+            >
+              {#if submitting}
+                {editingPatient ? 'Updating Patient...' : 'Creating Patient...'}
+              {:else}
+                {editingPatient ? 'Save Changes' : 'Create Patient'}
+              {/if}
+            </button>
+
+            {#if editingPatient}
+              <button
+                type="button"
+                on:click={resetForm}
+                class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+            {/if}
+          </div>
+        </form>
+      </div>
     </section>
 
-    <!-- Search, Sort, Page Size & Pagination Controls -->
-    <section class="bg-white border border-stone-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-3.5">
-      <form on:submit={handleSearchSubmit} class="flex flex-wrap items-end gap-3">
-        <div class="flex-1 min-w-45">
-          <label for="searchName" class="block text-xs font-medium text-stone-600 mb-1">
+    <!-- Search, Sort & Pagination Controls -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <form
+        on:submit|preventDefault={handleSearch}
+        class="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end"
+      >
+        <div class="sm:col-span-5">
+          <label for="searchName" class="mb-1 block text-xs font-semibold text-slate-700">
             Search by Name
           </label>
           <input
@@ -1062,12 +766,12 @@
             type="text"
             bind:value={searchName}
             placeholder="First or last name..."
-            class="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           />
         </div>
 
-        <div class="flex-1 min-w-45">
-          <label for="searchPhone" class="block text-xs font-medium text-stone-600 mb-1">
+        <div class="sm:col-span-4">
+          <label for="searchPhone" class="mb-1 block text-xs font-semibold text-slate-700">
             Search by Phone Number
           </label>
           <input
@@ -1075,81 +779,55 @@
             type="text"
             bind:value={searchPhone}
             placeholder="Phone number..."
-            class="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           />
         </div>
 
-        <button
-          type="submit"
-          class="px-4 py-1.5 text-sm font-medium rounded-lg bg-orange-600 text-white hover:bg-orange-700 active:bg-orange-800 transition-colors cursor-pointer"
-        >
-          Search
-        </button>
-
-        <button
-          type="button"
-          on:click={clearSearch}
-          class="px-3.5 py-1.5 text-sm font-medium rounded-lg border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
-        >
-          Clear
-        </button>
-      </form>
-
-      {#if hasActiveSearch}
-        <div class="flex items-center justify-between text-xs text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-1.5">
-          <div>
-            Active filter:
-            {#if activeSearchName}
-              <span class="font-mono font-semibold">name="{activeSearchName}"</span>
-            {/if}
-            {#if activeSearchName && activeSearchPhone}
-              <span>&</span>
-            {/if}
-            {#if activeSearchPhone}
-              <span class="font-mono font-semibold">telecom="{activeSearchPhone}"</span>
-            {/if}
-          </div>
+        <div class="flex gap-2 sm:col-span-3">
+          <button
+            type="submit"
+            class="flex-1 rounded-lg bg-[#f04e00] px-4 py-2 text-xs font-semibold text-white hover:bg-[#d94600]"
+          >
+            Search
+          </button>
           <button
             type="button"
-            on:click={clearSearch}
-            class="underline font-medium hover:text-orange-950 cursor-pointer"
+            on:click={handleClearSearch}
+            class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Reset
+            Clear
           </button>
         </div>
-      {/if}
+      </form>
 
-      <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-stone-100">
-        <div class="flex flex-wrap items-center gap-3">
-          <div>
-            <label for="sortBy" class="text-xs font-medium text-stone-600 mr-1.5">
-              Sort By (<code class="font-mono text-stone-700">_sort</code>):
-            </label>
+      <div
+        class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-600"
+      >
+        <div class="flex flex-wrap items-center gap-4">
+          <div class="flex items-center gap-2">
+            <label for="sortBy" class="font-medium text-slate-600">Sort By (_sort):</label>
             <select
               id="sortBy"
               bind:value={sortBy}
-              on:change={handleSortOrSizeChange}
-              class="rounded-lg border border-stone-300 px-2.5 py-1 text-sm text-stone-800 bg-white focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+              on:change={() => fetchPatients(undefined, 1)}
+              class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
             >
               <option value="family,given">Name (A–Z ↑)</option>
               <option value="-family,-given">Name (Z–A ↓)</option>
-              <option value="birthdate">Birth Date (Oldest First ↑)</option>
-              <option value="-birthdate">Birth Date (Newest First ↓)</option>
-              <option value="-_lastUpdated">Recently Updated</option>
+              <option value="birthdate">Date of Birth (Oldest ↑)</option>
+              <option value="-birthdate">Date of Birth (Youngest ↓)</option>
             </select>
           </div>
 
-          <div>
-            <label for="pageSize" class="text-xs font-medium text-stone-600 mr-1.5">
-              FHIR <code class="font-mono text-stone-700">_count</code>:
-            </label>
+          <div class="flex items-center gap-2">
+            <label for="pageSize" class="font-medium text-slate-600">FHIR _count:</label>
             <select
               id="pageSize"
               bind:value={pageSize}
-              on:change={handleSortOrSizeChange}
-              class="rounded-lg border border-stone-300 px-2.5 py-1 text-sm text-stone-800 bg-white focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+              on:change={() => fetchPatients(undefined, 1)}
+              class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
             >
-              <option value={15}>15</option>
+              <option value={10}>10</option>
               <option value={25}>25</option>
               <option value={50}>50</option>
             </select>
@@ -1157,20 +835,20 @@
         </div>
 
         <div class="flex items-center gap-2">
-          <span class="text-xs font-medium text-stone-500 mr-1">Page {pageNumber}</span>
+          <span class="pr-1 font-medium text-slate-600">Page {currentPage}</span>
           <button
             type="button"
-            on:click={() => loadPatients('prev')}
-            disabled={loading || !prevUrl}
-            class="px-3 py-1.5 text-sm font-medium rounded-lg border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 transition-colors cursor-pointer"
+            disabled={loading || (mode === 'demo' ? !hasPrevDemo : !prevUrl)}
+            on:click={handlePrevPage}
+            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Previous
           </button>
           <button
             type="button"
-            on:click={() => loadPatients('next')}
-            disabled={loading || !nextUrl}
-            class="px-3 py-1.5 text-sm font-medium rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-40 transition-colors cursor-pointer"
+            disabled={loading || (mode === 'demo' ? !hasNextDemo : !nextUrl)}
+            on:click={handleNextPage}
+            class="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Next
           </button>
@@ -1178,128 +856,121 @@
       </div>
     </section>
 
-    <!-- Status & Error Feedback Banners -->
-    {#if statusMessage}
-      <div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
-        {statusMessage}
+    <!-- Results Summary & FHIR Query Badge -->
+    <div class="flex items-center justify-between px-1 text-xs text-slate-600">
+      <div>
+        Showing <span class="font-bold text-slate-900">{patients.length}</span>
+        {patients.length === 1 ? 'patient' : 'patients'}
+        <span class="ml-1 text-slate-400">
+          ({mode === 'live' ? 'HAPI FHIR R4' : 'Seeded Demo Store'})
+        </span>
       </div>
-    {/if}
 
-    {#if errorMessage}
-      <div class="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-        {errorMessage}
+      <div class="rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-[11px]">
+        _sort= <span class="font-semibold text-orange-600">{sortBy}</span>
       </div>
-    {/if}
+    </div>
 
-    <!-- Patient Listing Table -->
-    {#if loading}
-      <div class="bg-white border border-stone-200 rounded-xl p-10 text-center text-sm text-stone-500 shadow-sm">
-        Loading patients from FHIR server...
-      </div>
-    {:else if patients.length === 0}
-      <div class="bg-white border border-stone-200 rounded-xl p-10 text-center text-sm text-stone-500 shadow-sm">
-        No matching patients found.
-      </div>
-    {:else}
-      <div class="space-y-2.5">
-        <div class="flex items-center justify-between text-xs text-stone-500 px-1">
-          <span>
-            Showing <strong class="font-semibold text-stone-700">{patients.length}</strong> patient{patients.length === 1 ? '' : 's'}
-          </span>
-          <span
-            class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white text-stone-600 border border-stone-200 font-mono shadow-2xs"
-          >
-            <span>_sort=</span>
-            <span class="font-semibold text-orange-700">{sortBy}</span>
-          </span>
-        </div>
+    <!-- Patients Directory Table -->
+    <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-left text-sm">
+          <thead>
+            <tr
+              class="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wider text-slate-500 uppercase"
+            >
+              <th class="px-4 py-3.5">Patient ID</th>
+              <th class="px-4 py-3.5">First & Last Name</th>
+              <th class="px-4 py-3.5">Gender</th>
+              <th class="px-4 py-3.5">Date of Birth</th>
+              <th class="px-4 py-3.5">Phone</th>
+              <th class="px-4 py-3.5 text-right">Actions</th>
+            </tr>
+          </thead>
 
-        <div class="overflow-x-auto border border-stone-200 rounded-xl shadow-sm bg-white">
-          <table class="min-w-full divide-y divide-stone-200 text-left text-sm">
-            <thead class="bg-stone-100/80 text-stone-700 text-xs uppercase tracking-wider font-semibold">
+          <tbody class="divide-y divide-slate-100">
+            {#if loading}
               <tr>
-                <th class="px-4 py-3">Patient ID</th>
-                <th class="px-4 py-3">
-                  <button
-                    type="button"
-                    on:click={toggleNameSort}
-                    class="inline-flex items-center gap-1.5 hover:text-stone-950 transition-colors cursor-pointer"
-                    title="Click to toggle Name sort order"
-                  >
-                    <span>First & Last Name</span>
-                    <span
-                      aria-hidden="true"
-                      class={sortBy === 'family,given' || sortBy === '-family,-given'
-                        ? 'text-orange-600 font-bold'
-                        : 'text-stone-400'}
-                    >
-                      {getNameSortArrow()}
-                    </span>
-                  </button>
-                </th>
-                <th class="px-4 py-3">Gender</th>
-                <th class="px-4 py-3">
-                  <button
-                    type="button"
-                    on:click={toggleBirthDateSort}
-                    class="inline-flex items-center gap-1.5 hover:text-stone-950 transition-colors cursor-pointer"
-                    title="Click to toggle Date of Birth sort order"
-                  >
-                    <span>Date of Birth</span>
-                    <span
-                      aria-hidden="true"
-                      class={sortBy === 'birthdate' || sortBy === '-birthdate'
-                        ? 'text-orange-600 font-bold'
-                        : 'text-stone-400'}
-                    >
-                      {getBirthDateSortArrow()}
-                    </span>
-                  </button>
-                </th>
-                <th class="px-4 py-3">Phone</th>
-                <th class="px-4 py-3 text-right">Actions</th>
+                <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-500">
+                  Loading FHIR Patient resources...
+                </td>
               </tr>
-            </thead>
-            <tbody class="divide-y divide-stone-200">
+            {:else if patients.length === 0}
+              <tr>
+                <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-500">
+                  No matching patients found. Try clearing your search filters or creating a new patient.
+                </td>
+              </tr>
+            {:else}
               {#each patients as patient (patient.id)}
                 <tr
-                  class={editingPatient?.id && editingPatient.id === patient.id
-                    ? 'bg-amber-50/80'
-                    : 'hover:bg-orange-50/40 transition-colors'}
+                  class="transition hover:bg-slate-50/70 {editingPatient?.id === patient.id
+                    ? 'bg-amber-50/60'
+                    : ''}"
                 >
                   <td
-                    title={patient.id ?? ''}
-                    class="px-4 py-3 font-mono text-xs text-stone-500 max-w-36 truncate"
+                    class="max-w-[140px] truncate px-4 py-3.5 font-mono text-xs text-slate-500"
+                    title={patient.id}
                   >
-                    {patient.id ?? '—'}
+                    {patient.id}
                   </td>
-                  <td class="px-4 py-3 font-medium text-stone-900">{formatFirstLast(patient)}</td>
-                  <td class="px-4 py-3">
-                    {#if patient.gender}
-                      <span class="inline-block px-2 py-0.5 text-xs font-medium capitalize rounded-md bg-stone-100 text-stone-700 border border-stone-200/80">
-                        {patient.gender}
-                      </span>
-                    {:else}
-                      <span class="text-stone-400">—</span>
-                    {/if}
+                  <td class="px-4 py-3.5 font-semibold text-slate-900">
+                    {patient.fullName}
                   </td>
-                  <td class="px-4 py-3 text-stone-600 tabular-nums">{patient.birthDate ?? '—'}</td>
-                  <td class="px-4 py-3 text-stone-600">{extractPhone(patient) || '—'}</td>
-                  <td class="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      on:click={() => startEdit(patient)}
-                      class="px-3 py-1 text-xs font-medium rounded-md border border-stone-300 bg-white text-stone-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 transition-colors cursor-pointer"
+                  <td class="px-4 py-3.5">
+                    <span
+                      class="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
                     >
-                      Edit
-                    </button>
+                      {patient.gender}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3.5 text-slate-700">{patient.birthDate}</td>
+                  <td class="px-4 py-3.5 text-slate-700">{patient.phone}</td>
+                  <td class="px-4 py-3.5 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        on:click={() => startEditPatient(patient)}
+                        class="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                      >
+                        Edit
+                      </button>
+
+                      {#if confirmDeleteId === patient.id}
+                        <button
+                          type="button"
+                          disabled={deletingId === patient.id}
+                          on:click={() => handleDeletePatient(patient)}
+                          class="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                        >
+                          {deletingId === patient.id ? 'Deleting...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === patient.id}
+                          on:click={() => (confirmDeleteId = null)}
+                          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          disabled={deletingId === patient.id}
+                          on:click={() => (confirmDeleteId = patient.id)}
+                          class="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      {/if}
+                    </div>
                   </td>
                 </tr>
               {/each}
-            </tbody>
-          </table>
-        </div>
+            {/if}
+          </tbody>
+        </table>
       </div>
-    {/if}
-  </main>
-</div>
+    </section>
+  </div>
+</main>
